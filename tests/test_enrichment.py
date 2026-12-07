@@ -99,7 +99,7 @@ async def test_observer_enriches_on_successful_store(tmp_path: Path, monkeypatch
 
     async def fake_enrich(args, conn, workspace):
         calls.append((args, conn, workspace))
-        return ["Found ref"]  # non-empty => triggers a catalogue reload
+        return ["Found ref"]  # non-empty => something was catalogued
 
     monkeypatch.setattr(enrichment, "enrich", fake_enrich)
 
@@ -114,8 +114,10 @@ async def test_observer_enriches_on_successful_store(tmp_path: Path, monkeypatch
     assert len(calls) == 1
     assert calls[0][0]["tags"] == ["kubernetes"]
     assert obs.found == ["Found ref"]
-    # A non-empty result reloads the plugin catalogue on the live client.
-    assert client.commands == [("references", ["reload"])]
+    # Cataloguing sends NO command on the live chat client (issue #52): a
+    # ``references reload`` there could land mid-turn, be refused, and break the
+    # session. Since jaato#1145 the session re-reads the catalogue by itself.
+    assert client.commands == []
 
 
 @pytest.mark.asyncio

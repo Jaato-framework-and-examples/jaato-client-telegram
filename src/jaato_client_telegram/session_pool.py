@@ -1045,8 +1045,8 @@ class SessionPool:
             await self._stop_wake_watcher(chat_id)
             if session:
                 # Let in-flight enrichment searches finish and catalogue what they
-                # found BEFORE the client goes away (the catalogue reload needs the
-                # live client). Best-effort; never blocks teardown.
+                # found BEFORE the client goes away, so a teardown does not orphan
+                # their tasks. Best-effort; never blocks teardown.
                 if session.observer is not None:
                     try:
                         await session.observer.drain()
