@@ -275,7 +275,6 @@ class Observer:
         self._workspace = workspace
         self._args: Dict[str, Dict[str, Any]] = {}
         self._tasks: set = set()
-        self._client: Optional[WSRecoveryClient] = None
         #: Key sets already searched this session. The same memory can reach
         #: us twice (two store_memory calls with the same content, one
         #: memory, two tool-call events), and searching twice buys nothing
@@ -284,7 +283,6 @@ class Observer:
         self.found: List[str] = []
 
     def attach(self, client: WSRecoveryClient) -> None:
-        self._client = client
         client.subscribe(EventType.TOOL_CALL_START, self._started)
         client.subscribe(EventType.TOOL_CALL_END, self._ended)
 
@@ -312,23 +310,12 @@ class Observer:
             return
         self.found.extend(names)
         log.info("enrichment: catalogued %d reference(s): %s", len(names), ", ".join(names))
-        await self._reload()
-
-    async def _reload(self) -> None:
-        """Let the plugin see what was just written, without a new session.
-
-        The catalogue is read at startup (references/plugin.py
-        set_workspace_path -> _reload_catalog) and then stays put: a file
-        written mid-conversation does NOT exist for the plugin until this
-        runs. Without it, what is found today is not offered until the next
-        conversation — the opposite of the point.
-        """
-        if self._client is None:
-            return
-        try:
-            await self._client.execute_command("references", ["reload"])
-        except Exception as exc:  # noqa: BLE001 — command boundary
-            log.warning("enrichment: could not reload the catalogue: %s", type(exc).__name__)
+        # No ``references reload`` here, by design (issue #52). Since jaato#1145
+        # a running session re-reads a changed catalogue on its next references
+        # call, so what was just written is offered without one. Sending it as a
+        # user command could land mid-turn, where the profile refuses it (the
+        # chat showed "❌ System: references is not available…") and the
+        # refusal broke the session's history.
 
     async def drain(self) -> None:
         """Let anything in flight finish before the client is torn down."""
