@@ -34,11 +34,13 @@ async def cmd_start(
 
         if pool.claim_first_contact(chat_id):
             # First time ever for this chat → let the AGENT introduce itself.
-            await pool.send_message(session_id, WELCOME_START)
+            # The person typed /start: its answer, errors included, is theirs.
+            await pool.send_message(session_id, WELCOME_START, by_person=True)
             await renderer.stream_response(
                 initial_message=message,
                 event_stream=await pool.events(session_id),
                 thread_id_getter=lambda cid=chat_id: pool.current_thread(cid),
+                person_requests=pool.person_requests,
             )
         else:
             await message.answer(

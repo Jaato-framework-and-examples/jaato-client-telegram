@@ -7,6 +7,7 @@ from types import SimpleNamespace
 
 from jaato_client_telegram.chat_pump import ChatPump, OutboundAnchor, PumpItem
 from jaato_client_telegram.host_tool_loader import ToolContext
+from jaato_client_telegram.request_attribution import PersonRequests
 
 
 # ---- fakes -----------------------------------------------------------------
@@ -27,6 +28,8 @@ class FakePool:
         self.forgotten: list[int] = []
         self.threads: dict[int, object] = {}
         self.send_fail_once = False
+        self.by_person: list[bool] = []      # by_person of each send, in order
+        self.person_requests = PersonRequests()
 
     def sync_thread(self, chat_id, tid):
         self.threads[chat_id] = tid
@@ -48,11 +51,12 @@ class FakePool:
         self.welcomed.add(chat_id)
         return True
 
-    async def send_message(self, session_id, text, attachments=None):
+    async def send_message(self, session_id, text, attachments=None, *, by_person):
         if self.send_fail_once:
             self.send_fail_once = False
             raise RuntimeError("boom")
         self.sent.append((session_id, text, attachments))
+        self.by_person.append(by_person)
 
     async def events(self, session_id):
         return iter(())
@@ -82,7 +86,8 @@ class FakeRenderer:
         return self.release.setdefault(idx, asyncio.Event())
 
     async def stream_response(self, initial_message, event_stream, thread_id_getter=None,
-                              status_message=None, reconnect_getter=None):
+                              status_message=None, reconnect_getter=None, *,
+                              person_requests):
         idx = len(self.started)
         self.started.append(idx)
         await self._ev(idx).wait()          # block the turn until the test releases it

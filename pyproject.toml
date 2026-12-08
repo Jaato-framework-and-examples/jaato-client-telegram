@@ -22,10 +22,12 @@ classifiers = [
 ]
 
 dependencies = [
-    # 0.30.0rc7: the first SDK with invoke_plugin_tool (protocol 1.37, jaato #1606),
-    # behind ToolContext.invoke_plugin_tool. Pre-releases live on TestPyPI only;
-    # deploy-vps.sh pins the framework's SDK before installing the bot.
-    "jaato-sdk>=0.30.0rc7",
+    # 0.30.0rc71: the first SDK with protocol 1.68 (jaato #2470): send_message's
+    # request_id and SystemMessageEvent.request_id, which the renderer needs to
+    # tell the person's errors from the bot's own (#54). Pre-releases live on
+    # TestPyPI / GitHub Releases only; deploy-vps.sh pins the framework's SDK
+    # before installing the bot.
+    "jaato-sdk>=0.30.0rc71",
     "aiogram>=3.15",
     "aiohttp>=3.9",
     "pydantic>=2.0",

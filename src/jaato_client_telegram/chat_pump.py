@@ -66,6 +66,10 @@ class PumpItem:
     # into a user's in-flight turn. A normal user message (defer=False) is
     # delivered mid-turn as a steer, per the pump's whole point.
     defer: bool = False
+    # Whether the PERSON sent this (a message, or a command they typed). False for
+    # what the bot raises on its own (wake(): a reminder firing). Only errors that
+    # answer the person's messages are shown in the chat (#54).
+    by_person: bool = True
 
 
 class OutboundAnchor:
@@ -125,7 +129,7 @@ class ChatPump:
         anchor = OutboundAnchor(self._bot, chat_id, thread)
         self.submit(PumpItem(
             chat_id=chat_id, message=anchor, text=text,
-            apply_welcome=False, reply=False, defer=True,
+            apply_welcome=False, reply=False, defer=True, by_person=False,
         ))
 
     def submit(self, item: PumpItem) -> None:
@@ -181,7 +185,8 @@ class ChatPump:
                     # ---- run a turn with `item` ----
                     session_id, text, status_msg = await self._prepare_turn(item)
                     await self._pool.send_message(
-                        session_id, text, attachments=item.attachments
+                        session_id, text, attachments=item.attachments,
+                        by_person=item.by_person,
                     )
                     render = asyncio.create_task(self._render(item, session_id, status_msg))
                     # Keep a "typing…" indicator alive for the whole turn so a slow
@@ -295,7 +300,9 @@ class ChatPump:
         text = item.text
         if item.apply_welcome and self._pool.claim_first_contact(item.chat_id):
             text = WELCOME_PREFIX + text
-        await self._pool.send_message(session_id, text, attachments=item.attachments)
+        await self._pool.send_message(
+            session_id, text, attachments=item.attachments, by_person=item.by_person,
+        )
 
     async def _render(self, item: PumpItem, session_id: str, status_message=None):
         return await self._renderer.stream_response(
@@ -304,6 +311,7 @@ class ChatPump:
             thread_id_getter=lambda cid=item.chat_id: self._pool.current_thread(cid),
             status_message=status_message,
             reconnect_getter=lambda cid=item.chat_id: self._pool.reconnect_count(cid),
+            person_requests=self._pool.person_requests,
         )
 
     async def _keep_typing(self, item: PumpItem) -> None:
@@ -337,6 +345,16 @@ class ChatPump:
             )
             await self._pool.forget_session(item.chat_id)
             return
+        # The session ended with an error (SessionTerminatedEvent reason=error): the
+        # daemon tore it down, and the renderer has shown why. Forget it so the next
+        # message starts a fresh session instead of waiting on the dead one.
+        if ctx is not None and getattr(ctx, "session_errored", False):
+            logger.info(
+                "pump: chat %s session ended with an error — forgetting the session",
+                item.chat_id,
+            )
+            await self._pool.forget_session(item.chat_id)
+            return
         # A mid-turn WS reconnect discarded the in-flight turn (the answer will never
         # come). The server re-bootstraps a fresh runner on reattach, so re-sending
         # the SAME message is safe (no double-processing) — do it once, silently, so
@@ -349,7 +367,11 @@ class ChatPump:
             ctx2 = None
             try:
                 session_id = await self._pool.get_or_create_session(item.chat_id)
-                await self._pool.send_message(session_id, item.text, attachments=item.attachments)
+                # The SAME message, re-sent: its answer still answers the person.
+                await self._pool.send_message(
+                    session_id, item.text, attachments=item.attachments,
+                    by_person=item.by_person,
+                )
                 ctx2 = await self._render(item, session_id, None)
             except Exception:  # noqa: BLE001 — retry boundary
                 logger.exception("pump: re-send after reconnect failed for chat %s", item.chat_id)

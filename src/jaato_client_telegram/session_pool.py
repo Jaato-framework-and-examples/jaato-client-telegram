@@ -45,6 +45,11 @@ from jaato_client_telegram.host_tools import (
     create_tool_executors,
     make_service_manifest_executor,
 )
+from jaato_client_telegram.request_attribution import (
+    PROTOCOL_FLOOR,
+    PersonRequests,
+    new_request_id,
+)
 from jaato_client_telegram.thread_bot import ThreadAwareBot
 from jaato_client_telegram.thread_store import ChatThreadStore
 from jaato_client_telegram.welcome_store import WelcomeStore
@@ -137,6 +142,9 @@ class SessionPool:
         # apart from a cold-start revive (legit slow bootstrap — wait it out).
         # Monotonic; the renderer compares against a per-turn baseline.
         self._reconnects: dict[int, int] = {}
+        # The request ids of the messages each chat's PERSON sent (#54). The
+        # renderer shows an error in the chat only when it answers one of these.
+        self.person_requests = PersonRequests()
         # The single in-flight memory-curator drain, if any (curate_memories_bg).
         # One at a time; the idle sweep skips while it runs.
         self._curator_task: "asyncio.Task | None" = None
@@ -329,6 +337,10 @@ class SessionPool:
             config_root=(workspace.rstrip("/") + "/.jaato") if workspace else None,
             presentation=create_telegram_presentation_context(),
             on_status_change=on_status,
+            # A daemon below 1.68 does not say which request an error answers, so
+            # the renderer could show none of them (#54): refuse it at connect,
+            # by name, rather than hide every error.
+            min_protocol_version=PROTOCOL_FLOOR,
         )
 
     def reconnect_count(self, chat_id: int) -> int:
@@ -732,6 +744,9 @@ class SessionPool:
                 initial_message=anchor,
                 event_stream=stream,
                 thread_id_getter=lambda cid=chat_id: self._thread_store.current(cid),
+                # A daemon-driven wake answers nothing the person sent: its errors
+                # are logged unless session-fatal (#54).
+                person_requests=self.person_requests,
             )
         except Exception:  # noqa: BLE001 — a render fault must not kill the watcher
             logger.exception("wake render for chat %d failed", chat_id)
@@ -983,15 +998,30 @@ class SessionPool:
 
     async def send_message(
         self, session_id: str, text: str, attachments: list | None = None,
-    ) -> None:
+        *, by_person: bool,
+    ) -> str:
         """Send a user message, optionally with multimodal attachments.
 
         Each attachment is a dict {mime_type, data, display_name} where `data`
         is base64-encoded bytes (the canonical wire contract for user-message
         images, e.g. a photo for a vision tier). The framework ferries these to
-        the runner-tier model."""
-        client = self._find_client(session_id)
-        await client.send_message(text, attachments=attachments or [])
+        the runner-tier model.
+
+        Every message carries a fresh ``request_id``, which the daemon echoes on
+        the errors that answer it (protocol 1.68). ``by_person`` says whether the
+        person sent it (a message, or a command they typed) or the bot did on its
+        own (e.g. a reminder wake); only the person's ids are recorded, so only
+        errors answering the person show in the chat (#54). Returns the id."""
+        chat_id, client = self._find_chat_and_client(session_id)
+        request_id = new_request_id()
+        if by_person:
+            self.person_requests.record(chat_id, request_id)
+        logger.debug(
+            "send_message chat=%s session=%s request_id=%s by_person=%s",
+            chat_id, session_id, request_id, by_person,
+        )
+        await client.send_message(text, attachments=attachments or [], request_id=request_id)
+        return request_id
 
     async def respond_to_permission(
         self, session_id: str, request_id: str,
@@ -1034,9 +1064,12 @@ class SessionPool:
         return session.session_id if session else None
 
     def _find_client(self, session_id: str) -> WSRecoveryClient:
-        for meta in self._sessions.values():
+        return self._find_chat_and_client(session_id)[1]
+
+    def _find_chat_and_client(self, session_id: str) -> tuple[int, WSRecoveryClient]:
+        for chat_id, meta in self._sessions.items():
             if meta.session_id == session_id:
-                return meta.client
+                return chat_id, meta.client
         raise RuntimeError(f"No client for session_id {session_id}")
 
     async def remove_client(self, chat_id: int) -> None:
@@ -1067,6 +1100,7 @@ class SessionPool:
         if self._session_store:
             self._session_store.remove(chat_id)
         self._last_reattach.pop(chat_id, None)
+        self.person_requests.forget(chat_id)
         logger.info("Forgot session for chat_id %d (stall recovery)", chat_id)
 
     async def _evict_oldest(self) -> None:
