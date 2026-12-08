@@ -4,6 +4,7 @@ import json
 
 import pytest
 
+from jaato_client_telegram.request_attribution import PersonRequests
 from jaato_client_telegram.thread_store import ChatThreadStore
 from jaato_client_telegram.thread_bot import ThreadAwareBot
 
@@ -469,7 +470,7 @@ async def test_turn_completed_closes_fold_so_next_turn_does_not_bleed():
         yield Ev(type="agent.completed")
 
     await ResponseRenderer(fold_post_image_text=True).stream_response(
-        msg, gen(), thread_id_getter=lambda: None
+        msg, gen(), thread_id_getter=lambda: None, person_requests=PersonRequests()
     )
 
     ph = next(m for m in sent if m._init_text == _FOLD_PLACEHOLDER)
@@ -518,6 +519,7 @@ async def test_bootstrap_notices_fold_into_one_status_message():
 
     await ResponseRenderer().stream_response(
         msg, gen(), thread_id_getter=lambda: None, status_message=status,
+        person_requests=PersonRequests(),
     )
 
     edits = " ".join(str(c.args[0]) for c in status.edit_text.await_args_list)
@@ -563,7 +565,9 @@ async def _stream_one(msg, thread_getter):
         ):
             yield Ev(**e)
 
-    await ResponseRenderer().stream_response(msg, gen(), thread_id_getter=thread_getter)
+    await ResponseRenderer().stream_response(
+        msg, gen(), thread_id_getter=thread_getter, person_requests=PersonRequests()
+    )
 
 
 @pytest.mark.asyncio

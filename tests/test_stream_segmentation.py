@@ -7,6 +7,7 @@ code fence, and a 3-char "Let" false-start.
 """
 
 from jaato_client_telegram.renderer import segment_stream_text, _fence_balanced
+from jaato_client_telegram.request_attribution import PersonRequests
 
 
 def test_empty():
@@ -117,7 +118,7 @@ async def _run(events):
             yield Ev(**e)
 
     renderer = ResponseRenderer()
-    await renderer.stream_response(msg, gen())
+    await renderer.stream_response(msg, gen(), person_requests=PersonRequests())
     return [str(c.args[0]) for c in msg.answer.call_args_list if c.args]
 
 

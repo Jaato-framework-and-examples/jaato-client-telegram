@@ -6,6 +6,7 @@ from unittest.mock import AsyncMock, MagicMock
 import pytest
 
 import jaato_client_telegram.renderer as r
+from jaato_client_telegram.request_attribution import PersonRequests
 
 
 class _Ev:
@@ -30,7 +31,9 @@ async def test_pending_prompt_suppresses_false_stall(monkeypatch):
     monkeypatch.setattr(r, "_STALL_TIMEOUT_SECS", 0.05)
     monkeypatch.setattr(r, "_AWAIT_USER_TIMEOUT_SECS", 5.0)
     perm = MagicMock(); perm.get_pending.return_value = object()   # a prompt is pending
-    ctx = await r.ResponseRenderer(permission_handler=perm).stream_response(_msg(), _slow_completed())
+    ctx = await r.ResponseRenderer(permission_handler=perm).stream_response(
+        _msg(), _slow_completed(), person_requests=PersonRequests()
+    )
     assert ctx.stalled is False        # awaiting the user → no false reset
 
 
@@ -38,7 +41,9 @@ async def test_pending_prompt_suppresses_false_stall(monkeypatch):
 async def test_no_pending_prompt_still_stalls(monkeypatch):
     monkeypatch.setattr(r, "_STALL_TIMEOUT_SECS", 0.05)
     perm = MagicMock(); perm.get_pending.return_value = None       # nothing pending
-    ctx = await r.ResponseRenderer(permission_handler=perm).stream_response(_msg(), _slow_completed())
+    ctx = await r.ResponseRenderer(permission_handler=perm).stream_response(
+        _msg(), _slow_completed(), person_requests=PersonRequests()
+    )
     assert ctx.stalled is True         # genuine silence → recover as before
 
 
@@ -56,5 +61,7 @@ async def test_cold_revive_does_not_false_stall(monkeypatch):
     monkeypatch.setattr(r, "_STALL_TIMEOUT_SECS", 0.05)   # would stall a 0.15s gap…
     monkeypatch.setattr(r, "_INIT_TIMEOUT_SECS", 5.0)     # …but the revive cap holds
     perm = MagicMock(); perm.get_pending.return_value = None
-    ctx = await r.ResponseRenderer(permission_handler=perm).stream_response(_msg(), _revive_then_answer())
+    ctx = await r.ResponseRenderer(permission_handler=perm).stream_response(
+        _msg(), _revive_then_answer(), person_requests=PersonRequests()
+    )
     assert ctx.stalled is False        # INIT_PROGRESS seen → revive cap covers the bootstrap gap

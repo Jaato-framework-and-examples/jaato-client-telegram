@@ -12,13 +12,18 @@ import logging
 import re
 import time
 from dataclasses import dataclass, field
-from typing import TYPE_CHECKING, Callable
+from typing import TYPE_CHECKING, Any, Callable
 
 from jaato_client_telegram.host_tool_loader import (
     register_flush_hook,
     register_fold_hook,
     unregister_flush_hook,
     unregister_fold_hook,
+)
+from jaato_client_telegram.request_attribution import (
+    PersonRequests,
+    log_unshown,
+    session_fatal_reason,
 )
 from jaato_client_telegram.semantic_markup import render_semantic_markup
 
@@ -204,6 +209,9 @@ class StreamingContext:
     budget_exhausted: bool = False  # The session hit its budget_control ceiling
     # (SessionTerminatedEvent reason=budget_exhausted) — it refuses further turns, so
     # the pump forgets it (next message starts fresh). The 💸 hint is already sent.
+    session_errored: bool = False  # The session ended with an error
+    # (SessionTerminatedEvent reason=error): the daemon tore it down, so the pump
+    # forgets it. The error itself was already shown.
 
     # Buffer for text chunks in arrival order
     text_buffer: list[str] = field(default_factory=list)
@@ -612,6 +620,8 @@ class ResponseRenderer:
         thread_id_getter: "Callable[[], int | None] | None" = None,
         status_message: "Message | None" = None,
         reconnect_getter: "Callable[[], int] | None" = None,
+        *,
+        person_requests: PersonRequests,
     ) -> StreamingContext:
         """
         Stream events progressively, editing the message in place.
@@ -624,6 +634,11 @@ class ResponseRenderer:
             event_stream: Async iterator of events from SDK
             thread_id_getter: Optional callable returning the chat's current
                 message_thread_id (so model output follows an open_thread branch).
+            person_requests: The request ids of what this chat's person sent. An
+                error (``SystemMessageEvent`` style error, ``ErrorEvent``) shows in
+                the chat only when its ``request_id`` is one of them, or when it is
+                session-fatal; every other error is logged at WARNING (#54, see
+                ``request_attribution``).
 
         Returns:
             StreamingContext with final accumulated text
@@ -871,10 +886,12 @@ class ResponseRenderer:
                 # further turns and emits SessionTerminatedEvent(reason=
                 # budget_exhausted). Surface it as a chat hint and flag it so the
                 # pump forgets the session (the next message starts fresh — the
-                # ceiling is per-session). Other terminate reasons (natural /
-                # client_request / error) are handled elsewhere; only budget gets
-                # this hint. (Gentler budget hints await framework #1069.)
-                if getattr(event, "reason", "") == "budget_exhausted":
+                # ceiling is per-session). reason=error / repetition_detected are
+                # session-fatal and shown below (#54); natural / client_request /
+                # stopped / cascade_cancelled are not errors and show nothing.
+                # (Gentler budget hints await framework #1069.)
+                reason = getattr(event, "reason", "")
+                if reason == "budget_exhausted":
                     await self._emit_segments(initial_message, ctx, flush=True, final=True)
                     await self._send_chat_hint(
                         initial_message, ctx,
@@ -883,6 +900,28 @@ class ResponseRenderer:
                     ctx.budget_exhausted = True
                     ctx.content_sent = True
                     break
+                if session_fatal_reason(event) is not None:
+                    # Session-fatal: shown whatever request it answers (#54).
+                    # reason=error: the daemon tore the session down after a failed
+                    # turn (AgentErrorEvent came first and was logged). Before #54
+                    # nothing showed and the turn sat until the stall timeout.
+                    # reason=repetition_detected: repetition_control ended it.
+                    await self._emit_segments(initial_message, ctx, flush=True, final=True)
+                    await self._safe_answer(
+                        initial_message,
+                        self._session_terminated_notice(event),
+                        parse_mode="HTML",
+                    )
+                    ctx.session_errored = reason == "error"
+                    ctx.content_sent = True
+                    break
+
+            elif event_type == EventType.AGENT_ERROR:
+                # The recovery first-refusal; the daemon always follows it with
+                # SessionTerminatedEvent(reason="error") carrying the same cause,
+                # which is what the chat shows. Logged here so the cause is traced
+                # even if the terminated event never arrives.
+                log_unshown(chat_id, event, "agent error; shown by the session termination")
 
             elif event_type == EventType.AGENT_COMPLETED:
                 # Agent completed - emit everything remaining, including the tail.
@@ -1009,6 +1048,16 @@ class ResponseRenderer:
                 ):
                     msg = ""
 
+                # An error shows only when it answers what the person did (#54):
+                # the daemon stamps the id of the request it answers (protocol
+                # 1.68). The bot's own requests and unattributable errors (no id)
+                # are logged instead, never dropped silently.
+                if msg and style == "error" and not person_requests.owns(
+                    chat_id, getattr(event, "request_id", None)
+                ):
+                    log_unshown(chat_id, event, self._unshown_why(event))
+                    msg = ""
+
                 if msg:
                     # Markdown-convert once. Previously this appended to
                     # accumulated_text AND sent it raw via _edit_or_send, while the
@@ -1049,12 +1098,22 @@ class ResponseRenderer:
                     ctx.last_edit_time = time.monotonic()
 
             elif event_type == EventType.ERROR:
+                # An error shows only when it answers what the person did, or is
+                # session-fatal (recoverable=False); everything else is logged and
+                # the stream goes on (#54). E.g. a refused reconnect set_workspace
+                # carries no id and must not end the person's turn.
+                if session_fatal_reason(event) is None and not person_requests.owns(
+                    chat_id, getattr(event, "request_id", None)
+                ):
+                    log_unshown(chat_id, event, self._unshown_why(event))
+                    continue
+
                 # Error event - extract error details
                 error_msg = getattr(event, "error", "Unknown error")
                 error_type = getattr(event, "error_type", "")
-                
+
                 log.error(f"Error from jaato: {error_type}: {error_msg}")
-                
+
                 # Add error to accumulated text
                 if ctx.accumulated_text:
                     ctx.accumulated_text += f"\n\n❌ **Error**: {error_msg}"
@@ -1189,6 +1248,31 @@ class ResponseRenderer:
         unregister_flush_hook(initial_message.chat.id)
         unregister_fold_hook(initial_message.chat.id)
         return ctx
+
+    @staticmethod
+    def _unshown_why(event: Any) -> str:
+        """Why an error is not shown, for the log line: it answers one of the
+        bot's own requests, or it carries no request id at all."""
+        if getattr(event, "request_id", None):
+            return "answers a request the person did not send"
+        return "carries no request id"
+
+    @staticmethod
+    def _session_terminated_notice(event: Any) -> str:
+        """The chat notice for a session-fatal ``SessionTerminatedEvent``."""
+        reason = getattr(event, "reason", "")
+        if reason == "error":
+            error_type = getattr(event, "error_type", None) or "error"
+            summary = getattr(event, "error_summary", None) or ""
+            cause = f"{error_type}: {summary}" if summary else error_type
+            return (
+                f"❌ <b>The session ended with an error</b>: {escape_html_content(cause)}\n"
+                "<i>Send a new message to start a fresh session.</i>"
+            )
+        details = getattr(event, "details", None) or {}
+        prose = details.get("reason") if isinstance(details, dict) else None
+        text = prose if isinstance(prose, str) and prose else reason
+        return f"⚠️ <b>The session was stopped</b>: {escape_html_content(text)}"
 
     def _abnormal_finish_notice(self, finish_reason: str) -> str:
         """Human-facing notice for a non-normal ``TurnCompleted.finish_reason``.

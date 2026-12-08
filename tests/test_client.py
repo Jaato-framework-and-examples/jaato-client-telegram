@@ -14,6 +14,7 @@ from dataclasses import dataclass
 from unittest.mock import AsyncMock, MagicMock
 
 from jaato_client_telegram.renderer import split_preserving_paragraphs, StreamingContext
+from jaato_client_telegram.request_attribution import PersonRequests
 
 
 @dataclass
@@ -115,7 +116,9 @@ class TestEventStreaming:
             for e in events:
                 yield e
 
-        ctx = await renderer.stream_response(mock_message, event_generator())
+        ctx = await renderer.stream_response(
+            mock_message, event_generator(), person_requests=PersonRequests()
+        )
 
         # The narration was emitted (buffer drained, not left accumulated).
         sent = " ".join(str(c.args[0]) for c in mock_message.answer.call_args_list if c.args)
@@ -154,7 +157,9 @@ class TestEventStreaming:
             for e in events:
                 yield e
 
-        await renderer.stream_response(mock_message, event_generator())
+        await renderer.stream_response(
+            mock_message, event_generator(), person_requests=PersonRequests()
+        )
 
         sends = [str(c.args[0]) for c in mock_message.answer.call_args_list if c.args]
         provisioned = [s for s in sends if "profile provisioned" in s]
@@ -188,7 +193,9 @@ class TestEventStreaming:
             for e in events:
                 yield e
 
-        await renderer.stream_response(mock_message, event_generator())
+        await renderer.stream_response(
+            mock_message, event_generator(), person_requests=PersonRequests()
+        )
 
         sends = [str(c.args[0]) for c in mock_message.answer.call_args_list if c.args]
         notice = [s for s in sends if "Model stopped early" in s]
@@ -229,7 +236,9 @@ class TestEventStreaming:
             for e in events:
                 yield e
 
-        await renderer.stream_response(mock_message, event_generator())
+        await renderer.stream_response(
+            mock_message, event_generator(), person_requests=PersonRequests()
+        )
 
         sends = [str(c.args[0]) for c in mock_message.answer.call_args_list if c.args]
         assert not [s for s in sends if "Model stopped early" in s]
@@ -268,7 +277,9 @@ class TestEventStreaming:
             for e in events:
                 yield e
 
-        await renderer.stream_response(mock_message, event_generator())
+        await renderer.stream_response(
+            mock_message, event_generator(), person_requests=PersonRequests()
+        )
 
         sends = [str(c.args[0]) for c in mock_message.answer.call_args_list if c.args]
         help_msgs = [s for s in sends if "travel-plan-request" in s]
@@ -306,7 +317,9 @@ class TestEventStreaming:
             for e in events:
                 yield e
 
-        await renderer.stream_response(mock_message, event_generator())
+        await renderer.stream_response(
+            mock_message, event_generator(), person_requests=PersonRequests()
+        )
 
         sends = [str(c.args[0]) for c in mock_message.answer.call_args_list if c.args]
         assert any("Working on the analysis" in s for s in sends), "narration bubble missing"

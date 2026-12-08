@@ -8,6 +8,7 @@ from types import SimpleNamespace
 
 from jaato_sdk.plugins.model_provider.types import UNTRUSTED_OPEN, wrap_untrusted_content
 
+from jaato_client_telegram.request_attribution import PersonRequests
 from jaato_client_telegram.session_pool import _is_wake_echo, SessionPool
 
 
@@ -66,7 +67,8 @@ class _FakeRenderer:
         self.rendered = []         # events consumed while rendering
         self._stop_on = stop_on
 
-    async def stream_response(self, *, initial_message, event_stream, thread_id_getter):
+    async def stream_response(self, *, initial_message, event_stream, thread_id_getter,
+                              person_requests):
         self.calls.append((initial_message, event_stream))
         async for ev in event_stream:  # consumes the SAME stream, post-marker
             if getattr(ev, "source", None) == self._stop_on:
@@ -80,6 +82,7 @@ def _bare_pool(renderer):
     pool._bot = SimpleNamespace(send_message=lambda *a, **k: None)
     pool._watchers = {}
     pool._thread_store = SimpleNamespace(current=lambda cid: None)
+    pool.person_requests = PersonRequests()
     return pool
 
 
